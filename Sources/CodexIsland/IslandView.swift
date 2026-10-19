@@ -10,7 +10,9 @@ struct IslandView: View {
     @State private var selectedBucketID: String?
     @StateObject private var bucketMenu = IslandBucketMenu()
 
-    private let mint = Color(red: 0.46, green: 0.88, blue: 0.70)
+    private let mint = Color(red: 0.28, green: 0.90, blue: 0.66)
+    private let mintGlow = Color(red: 0.42, green: 0.98, blue: 0.82)
+    private let mintDark = Color(red: 0.16, green: 0.75, blue: 0.54)
 
     private var selectedBucket: QuotaBucket? {
         if let id = selectedBucketID,
@@ -63,11 +65,19 @@ struct IslandView: View {
                 .frame(width: size.width, height: state.headerHeight)
             }
             .frame(width: size.width, height: size.height, alignment: .top)
-            .background(outline.fill(Color(white: 0.025)))
+            .background(
+                outline.fill(
+                    LinearGradient(
+                        colors: [Color(white: 0.045), Color(white: 0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            )
             .overlay {
                 border
                     .stroke(state.isAdjustingPosition || state.isHeaderDragging
-                            ? mint.opacity(0.55) : Color.white.opacity(0.085), lineWidth: s(1))
+                            ? mint.opacity(0.65) : Color.white.opacity(0.12), lineWidth: s(1))
                     .allowsHitTesting(false)
             }
             .clipShape(outline)
@@ -180,25 +190,40 @@ struct IslandView: View {
     }
 
     private var compactTaskBadge: some View {
-        HStack(spacing: s(4)) {
+        HStack(spacing: s(3.5)) {
             if activity.openingTaskID != nil {
                 Image(systemName: "hourglass")
                     .font(.system(size: s(8), weight: .medium))
                     .foregroundStyle(compactTaskColor)
             } else {
-                Circle()
-                    .fill(compactTaskColor)
-                    .frame(width: s(4), height: s(4))
+                ZStack {
+                    if activity.featuredTask?.status == .running {
+                        Circle()
+                            .fill(mint.opacity(0.35))
+                            .frame(width: s(7), height: s(7))
+                    }
+                    Circle()
+                        .fill(compactTaskColor)
+                        .frame(width: s(4), height: s(4))
+                }
+                .frame(width: s(7), height: s(7))
             }
             Text(compactTaskCount)
-                .font(.system(size: s(10), weight: .semibold, design: .rounded))
+                .font(.system(size: s(10), weight: .bold, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(compactTaskColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
         .frame(width: s(32), height: s(22))
-        .background(RoundedRectangle(cornerRadius: s(7)).fill(compactTaskColor.opacity(0.10)))
+        .background(
+            RoundedRectangle(cornerRadius: s(7), style: .continuous)
+                .fill(compactTaskColor.opacity(0.12))
+                .overlay {
+                    RoundedRectangle(cornerRadius: s(7), style: .continuous)
+                        .stroke(compactTaskColor.opacity(0.20), lineWidth: s(0.8))
+                }
+        )
         .frame(width: s(32), height: state.headerHeight)
         .contentShape(Rectangle())
         // HeaderDrag routes pointer clicks and immediate drags; this action is
@@ -229,6 +254,7 @@ struct IslandView: View {
         switch activity.featuredTask?.status {
         case .running: return mint
         case .waiting: return .orange
+        case .completed: return mint.opacity(0.65)
         case .unknown, nil: return Color.white.opacity(0.48)
         }
     }
@@ -276,30 +302,53 @@ struct IslandView: View {
         VStack(alignment: .leading, spacing: s(8)) {
             HStack(spacing: s(10)) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: s(9))
-                        .fill(mint.opacity(0.11))
+                    RoundedRectangle(cornerRadius: s(9), style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [mint.opacity(0.18), mint.opacity(0.06)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: s(9), style: .continuous)
+                                .stroke(mint.opacity(0.28), lineWidth: s(1))
+                        }
                     Image(systemName: "sparkle")
-                        .font(.system(size: s(17), weight: .medium))
-                        .foregroundStyle(mint)
+                        .font(.system(size: s(16), weight: .semibold))
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [mintGlow, mint],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .shadow(color: mint.opacity(0.35), radius: s(3))
                 }
                 .frame(width: s(33), height: s(33))
 
                 VStack(alignment: .leading, spacing: s(2)) {
                     bucketSelector
-                    Text("剩余额度")
-                        .font(.system(size: s(10)))
-                        .foregroundStyle(Color.white.opacity(0.40))
+                    Text("实时额度与模型")
+                        .font(.system(size: s(10), weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.42))
                 }
                 .frame(width: titleWidth, alignment: .leading)
 
                 Text(store.isDemo ? "演示数据" : (store.snapshot?.planName ?? "账户额度"))
-                    .font(.system(size: s(10), weight: .medium))
-                    .foregroundStyle(store.isDemo ? Color.orange : Color.white.opacity(0.65))
+                    .font(.system(size: s(10), weight: .semibold, design: .rounded))
+                    .foregroundStyle(store.isDemo ? Color.orange : Color.white.opacity(0.72))
                     .lineLimit(1)
                     .padding(.horizontal, s(9))
                     .padding(.vertical, s(5))
                     .frame(width: s(86))
-                    .background(Capsule().fill(Color.white.opacity(0.065)))
+                    .background {
+                        Capsule()
+                            .fill(Color.white.opacity(0.06))
+                            .overlay {
+                                Capsule().stroke(Color.white.opacity(0.10), lineWidth: s(1))
+                            }
+                    }
             }
             .frame(width: contentWidth, height: s(40), alignment: .leading)
 
@@ -320,41 +369,61 @@ struct IslandView: View {
                         store.refresh()
                         activity.refresh()
                     } label: {
-                        if store.isRefreshing || activity.isRefreshing {
-                            ProgressView()
-                                .controlSize(state.uiScale >= 1.75 ? .regular : (state.uiScale >= 1.25 ? .small : .mini))
-                                .frame(width: s(28), height: s(28))
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .frame(width: s(28), height: s(28))
+                        ZStack {
+                            RoundedRectangle(cornerRadius: s(7), style: .continuous)
+                                .fill(Color.white.opacity(0.045))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: s(7), style: .continuous)
+                                        .stroke(Color.white.opacity(0.08), lineWidth: s(1))
+                                }
+                            if store.isRefreshing || activity.isRefreshing {
+                                ProgressView()
+                                    .controlSize(state.uiScale >= 1.75 ? .regular : (state.uiScale >= 1.25 ? .small : .mini))
+                                    .frame(width: s(14), height: s(14))
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: s(11), weight: .medium))
+                                    .foregroundStyle(Color.white.opacity(0.65))
+                            }
                         }
+                        .frame(width: s(28), height: s(28))
+                        .contentShape(Rectangle())
                     }
                     .disabled(store.isRefreshing)
                     .help("立即刷新额度与任务")
                     .accessibilityLabel("立即刷新额度与任务")
 
                     Button { state.togglePinned() } label: {
-                        Image(systemName: state.isPinned ? "pin.fill" : "pin")
-                            .foregroundStyle(state.isPinned ? mint : Color.white.opacity(0.55))
-                            .frame(width: s(28), height: s(28))
-                            .background {
-                                if state.isPinned {
-                                    RoundedRectangle(cornerRadius: s(7)).fill(mint.opacity(0.09))
+                        ZStack {
+                            RoundedRectangle(cornerRadius: s(7), style: .continuous)
+                                .fill(state.isPinned ? mint.opacity(0.14) : Color.white.opacity(0.045))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: s(7), style: .continuous)
+                                        .stroke(state.isPinned ? mint.opacity(0.35) : Color.white.opacity(0.08), lineWidth: s(1))
                                 }
-                            }
+                            Image(systemName: state.isPinned ? "pin.fill" : "pin")
+                                .font(.system(size: s(11), weight: .medium))
+                                .foregroundStyle(state.isPinned ? mint : Color.white.opacity(0.60))
+                        }
+                        .frame(width: s(28), height: s(28))
+                        .contentShape(Rectangle())
                     }
                     .help(state.isPinned ? "取消固定" : "保持展开")
                     .accessibilityLabel(state.isPinned ? "取消固定" : "保持展开")
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: s(12), weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.55))
                 .frame(width: s(61))
             }
             .frame(width: contentWidth, height: s(34), alignment: .leading)
 
             Rectangle()
-                .fill(Color.white.opacity(0.075))
+                .fill(
+                    LinearGradient(
+                        colors: [.clear, Color.white.opacity(0.10), Color.white.opacity(0.10), .clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
                 .frame(height: s(1))
 
             TaskActivityView(activity: activity, uiScale: state.uiScale)
@@ -408,49 +477,80 @@ struct IslandView: View {
 
     private func quotaCard(_ window: QuotaWindow?, fallbackTitle: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(window?.periodTitle ?? fallbackTitle)
-                .font(.system(size: s(11), weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.58))
-                .lineLimit(1)
+            HStack(spacing: s(5)) {
+                Circle()
+                    .fill(quotaColor(window))
+                    .frame(width: s(5), height: s(5))
+                    .shadow(color: quotaColor(window).opacity(0.40), radius: s(2))
+                Text(window?.periodTitle ?? fallbackTitle)
+                    .font(.system(size: s(11), weight: .medium))
+                    .foregroundStyle(Color.white.opacity(0.65))
+                    .lineLimit(1)
+            }
 
             HStack(alignment: .firstTextBaseline, spacing: s(5)) {
                 Text(percentText(window))
-                    .font(.system(size: s(29), weight: .semibold, design: .rounded))
+                    .font(.system(size: s(30), weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .foregroundStyle(quotaColor(window))
+                    .foregroundStyle(quotaGradient(window))
+                    .shadow(color: quotaColor(window).opacity(0.20), radius: s(4), x: 0, y: s(1))
                 Text("剩余")
-                    .font(.system(size: s(10)))
+                    .font(.system(size: s(10), weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.40))
             }
-            .padding(.top, s(10))
-            .padding(.bottom, s(13))
+            .padding(.top, s(8))
+            .padding(.bottom, s(12))
 
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.white.opacity(0.07))
-                    Capsule()
-                        .fill(quotaColor(window))
-                        .frame(width: geometry.size.width * remainingFraction(window))
+                    Capsule().fill(Color.white.opacity(0.065))
+                    let fillWidth = max(0, geometry.size.width * remainingFraction(window))
+                    if fillWidth > 0 {
+                        Capsule()
+                            .fill(quotaGradient(window))
+                            .frame(width: fillWidth)
+                            .shadow(color: quotaColor(window).opacity(0.35), radius: s(2), x: 0, y: 0)
+                    }
                 }
             }
-            .frame(height: s(4))
+            .frame(height: s(5))
             .accessibilityHidden(true)
 
-            Text(window.map { $0.resetText(now: Date()) } ?? "等待账户数据")
-                .font(.system(size: s(10)))
-                .foregroundStyle(Color.white.opacity(0.42))
-                .lineLimit(2)
-                .frame(height: s(27), alignment: .topLeading)
-                .padding(.top, s(10))
+            HStack(alignment: .top, spacing: s(4)) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.system(size: s(9)))
+                    .foregroundStyle(Color.white.opacity(0.35))
+                    .padding(.top, s(2))
+                Text(window.map { $0.resetText(now: Date()) } ?? "等待账户数据")
+                    .font(.system(size: s(10)))
+                    .foregroundStyle(Color.white.opacity(0.46))
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .frame(height: s(27), alignment: .topLeading)
+            .padding(.top, s(9))
         }
         .frame(width: max(0, cardWidth - s(28)), height: s(112), alignment: .topLeading)
         .padding(s(14))
         .background {
             RoundedRectangle(cornerRadius: s(15), style: .continuous)
-                .fill(Color.white.opacity(0.037))
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.055), Color.white.opacity(0.025)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
                 .overlay {
                     RoundedRectangle(cornerRadius: s(15), style: .continuous)
-                        .stroke(Color.white.opacity(0.045), lineWidth: s(1))
+                        .stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.12), Color.white.opacity(0.03)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: s(1)
+                        )
                 }
         }
         .accessibilityElement(children: .combine)
@@ -458,13 +558,18 @@ struct IslandView: View {
 
     private var statusText: some View {
         VStack(alignment: .leading, spacing: s(3)) {
-            HStack(spacing: s(5)) {
-                Circle()
-                    .fill(statusColor)
-                    .frame(width: s(4), height: s(4))
+            HStack(spacing: s(6)) {
+                ZStack {
+                    Circle()
+                        .fill(statusColor.opacity(0.25))
+                        .frame(width: s(8), height: s(8))
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: s(4.5), height: s(4.5))
+                }
                 Text(statusTitle)
                     .font(.system(size: s(10), weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.50))
+                    .foregroundStyle(Color.white.opacity(0.55))
                     .lineLimit(1)
                     .help(statusTitle)
             }
@@ -472,17 +577,17 @@ struct IslandView: View {
             if let error = store.errorMessage {
                 Text(error)
                     .font(.system(size: s(9)))
-                    .foregroundStyle(Color.orange.opacity(0.80))
+                    .foregroundStyle(Color.orange.opacity(0.85))
                     .lineLimit(1)
                     .help(error)
             } else if let fetched = store.snapshot?.fetchedAt {
                 Text("上次更新 \(fetched.formatted(date: .omitted, time: .shortened))")
                     .font(.system(size: s(9)))
-                    .foregroundStyle(Color.white.opacity(0.31))
+                    .foregroundStyle(Color.white.opacity(0.35))
             } else if store.errorMessage == nil {
                 Text("请先在 Codex 中登录账户")
                     .font(.system(size: s(9)))
-                    .foregroundStyle(Color.white.opacity(0.31))
+                    .foregroundStyle(Color.white.opacity(0.35))
             }
         }
         .lineLimit(1)
@@ -511,6 +616,19 @@ struct IslandView: View {
         let bounded = min(100, max(0, value))
         if bounded > 0 && bounded < 1 { return "<1%" }
         return "\(Int(bounded.rounded(.down)))%"
+    }
+
+    private func quotaGradient(_ window: QuotaWindow?) -> LinearGradient {
+        guard let value = window?.remainingPercent, value.isFinite else {
+            return LinearGradient(colors: [Color.white.opacity(0.40), Color.white.opacity(0.30)], startPoint: .leading, endPoint: .trailing)
+        }
+        if value <= 10 {
+            return LinearGradient(colors: [Color(red: 1.0, green: 0.48, blue: 0.48), Color(red: 0.92, green: 0.32, blue: 0.36)], startPoint: .leading, endPoint: .trailing)
+        }
+        if value <= 25 {
+            return LinearGradient(colors: [Color(red: 1.0, green: 0.78, blue: 0.35), Color(red: 0.95, green: 0.60, blue: 0.20)], startPoint: .leading, endPoint: .trailing)
+        }
+        return LinearGradient(colors: [mintGlow, mint], startPoint: .leading, endPoint: .trailing)
     }
 
     private func quotaColor(_ window: QuotaWindow?) -> Color {

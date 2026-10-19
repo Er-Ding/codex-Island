@@ -1,19 +1,20 @@
 import Combine
 import Foundation
 
-enum TaskActivityStatus: String, Sendable {
-    case running, waiting, unknown
+enum TaskActivityStatus: String, Codable, Sendable {
+    case running, waiting, completed, unknown
 
     var title: String {
         switch self {
         case .running: return "进行中"
         case .waiting: return "等待操作"
+        case .completed: return "已结束 · 待查看"
         case .unknown: return "状态待同步"
         }
     }
 }
 
-struct TaskNavigationContext: Equatable, Sendable {
+struct TaskNavigationContext: Equatable, Codable, Sendable {
     let threadID: String
     let hostID: String
     let ownerClientType: String?
@@ -40,13 +41,14 @@ struct TaskNavigationContext: Equatable, Sendable {
     }
 }
 
-struct TaskActivity: Identifiable, Equatable, Sendable {
+struct TaskActivity: Identifiable, Equatable, Codable, Sendable {
     let id: String
     let title: String
     let deviceName: String
     var status: TaskActivityStatus
     var detail: String
     var navigation: TaskNavigationContext? = nil
+    var completionID: String? = nil
 
     var openActionTitle: String {
         if navigation?.isSideConversation == true { return "在 Codex Desktop 定位此侧边聊天" }
@@ -75,9 +77,11 @@ final class TaskActivityStore: ObservableObject {
     @Published private(set) var navigationMessage: String?
 
     var activeCount: Int { tasks.filter { $0.status != .unknown }.count }
+    var deadCount: Int { tasks.filter { $0.status == .completed || $0.status == .unknown }.count }
     var featuredTask: TaskActivity? {
         tasks.first { $0.status == .waiting }
             ?? tasks.first { $0.status == .running }
+            ?? tasks.first { $0.status == .completed }
             ?? tasks.first
     }
 
@@ -88,6 +92,7 @@ final class TaskActivityStore: ObservableObject {
     private var fetchTask: Task<Void, Never>?
     private var navigationTask: Task<Void, Never>?
     private var navigationFeedbackTask: Task<Void, Never>?
+    private var acknowledgementRevision = 0
 
     init(isDemo: Bool = false) {
         self.isDemo = isDemo
@@ -129,10 +134,16 @@ final class TaskActivityStore: ObservableObject {
             }
                 .compactMap { $0.navigation?.hostID })
             if let host = target.navigation?.hostID { otherHosts.insert(host) }
-            let message = await TaskNavigator.open(target, desktopRouteIsAmbiguous: otherHosts.count > 1)
+            let result = await TaskNavigator.open(target, desktopRouteIsAmbiguous: otherHosts.count > 1)
+            guard self.active, !Task.isCancelled else { return }
+            if result.didOpen, let completionID = task.completionID {
+                self.acknowledgementRevision += 1
+                await self.client.acknowledge(taskID: task.id, completionID: completionID)
+                self.tasks.removeAll { $0.id == task.id && $0.completionID == completionID }
+            }
             guard self.active, !Task.isCancelled else { return }
             self.openingTaskID = nil
-            self.navigationMessage = message
+            self.navigationMessage = result.message
             self.navigationTask = nil
             self.navigationFeedbackTask = Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
@@ -142,15 +153,55 @@ final class TaskActivityStore: ObservableObject {
         }
     }
 
+    func dismissTask(_ task: TaskActivity) {
+        dismissTask(id: task.id)
+    }
+
+    func dismissTask(id: String) {
+        acknowledgementRevision += 1
+        tasks.removeAll { $0.id == id }
+        if openingTaskID == id {
+            openingTaskID = nil
+            navigationTask?.cancel()
+            navigationTask = nil
+            navigationMessage = nil
+        }
+        guard active, !isDemo else { return }
+        Task { [weak self] in
+            await self?.client.dismiss(taskID: id)
+        }
+    }
+
+    func dismissDeadTasks() {
+        acknowledgementRevision += 1
+        tasks.removeAll { $0.status == .completed || $0.status == .unknown }
+        guard active, !isDemo else { return }
+        Task { [weak self] in
+            await self?.client.dismissDeadTasks()
+        }
+    }
+
+    func dismissAllTasks() {
+        acknowledgementRevision += 1
+        tasks.removeAll()
+        guard active, !isDemo else { return }
+        Task { [weak self] in
+            await self?.client.dismissAllTasks()
+        }
+    }
+
     private func poll(showProgress: Bool) {
         guard active, fetchTask == nil else { return }
         if isRefreshing != showProgress { isRefreshing = showProgress }
         fetchTask = Task { [weak self] in
             guard let self else { return }
             do {
+                let revision = self.acknowledgementRevision
                 let snapshot = try await self.client.fetch()
                 guard self.active, !Task.isCancelled else { return }
-                if self.tasks != snapshot.tasks { self.tasks = snapshot.tasks }
+                if revision == self.acknowledgementRevision, self.tasks != snapshot.tasks {
+                    self.tasks = snapshot.tasks
+                }
                 if self.connectionText != snapshot.connectionText { self.connectionText = snapshot.connectionText }
                 if self.isConnected != snapshot.isConnected { self.isConnected = snapshot.isConnected }
             } catch {

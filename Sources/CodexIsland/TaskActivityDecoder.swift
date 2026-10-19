@@ -12,6 +12,32 @@ enum TaskActivityDecoder {
         return ["completed", "interrupted", "failed"].contains(status)
     }
 
+    static func completionDetail(_ state: [String: Any]) -> String {
+        switch latestTurn(in: state)?["status"] as? String {
+        case "failed": return "任务失败，点击查看详情"
+        case "interrupted": return "任务已中断，点击查看详情"
+        case "completed": return "任务已完成，点击查看回复"
+        default: return "本轮运行已结束，点击查看结果"
+        }
+    }
+
+    static func completionTurnID(_ state: [String: Any]) -> String? {
+        latestTurn(in: state)?["turnId"] as? String
+    }
+
+    static func completedTask(from state: [String: Any], id: String, deviceName: String,
+                               fallbackTitle: String? = nil) -> TaskActivity? {
+        guard hasConfirmedEnd(state) else { return nil }
+        let title = [state["title"] as? String, state["generatedTitle"] as? String, fallbackTitle]
+            .compactMap { $0 }.map { compact($0, limit: 120) }.first { !$0.isEmpty } ?? "未命名任务"
+        let turnID = completionTurnID(state)
+        let completionID = turnID ?? "\(id)-completed"
+        return TaskActivity(id: id, title: title,
+                            deviceName: deviceName, status: .completed,
+                            detail: completionDetail(state),
+                            completionID: completionID)
+    }
+
     static func task(from state: [String: Any], id: String, deviceName: String,
                      fallbackTitle: String? = nil) -> TaskActivity? {
         let runtime = state["threadRuntimeStatus"] as? [String: Any]

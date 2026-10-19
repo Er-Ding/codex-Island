@@ -29,6 +29,9 @@ final class TaskActivityClient: @unchecked Sendable {
     private var activities: [ThreadKey: TaskActivity] = [:]
     private var deferredSubscriptions: [ThreadKey: Date] = [:]
     private var limitedCoverage = false
+    private static let pendingDefaultsKey = "codex-island-pending-completed-tasks"
+    private static let dismissedDefaultsKey = "codex-island-dismissed-tasks"
+    private var dismissedTaskIDs = Set<String>()
 
     // Bound memory when the Desktop sends a full conversation snapshot. This is
     // an internal, versioned protocol, so incompatible data must fail visibly.
@@ -56,6 +59,114 @@ final class TaskActivityClient: @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         codexHome = configured.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+        loadDismissedTasks()
+        loadPendingTasks()
+    }
+
+    private func loadDismissedTasks() {
+        if let array = UserDefaults.standard.stringArray(forKey: Self.dismissedDefaultsKey) {
+            dismissedTaskIDs = Set(array)
+        }
+    }
+
+    private func saveDismissedTaskIDs() {
+        let array = Array(dismissedTaskIDs.suffix(500))
+        UserDefaults.standard.set(array, forKey: Self.dismissedDefaultsKey)
+    }
+
+    private func loadPendingTasks() {
+        guard let data = UserDefaults.standard.data(forKey: Self.pendingDefaultsKey),
+              let pending = try? JSONDecoder().decode([TaskActivity].self, from: data) else { return }
+        for task in pending {
+            let key = threadKey(from: task.id)
+            if dismissedTaskIDs.contains(key.id) { continue }
+            activities[key] = task
+        }
+    }
+
+    private func threadKey(from id: String) -> ThreadKey {
+        let parts = id.split(separator: ":", maxSplits: 1)
+        if parts.count == 2 {
+            return ThreadKey(host: String(parts[0]), thread: String(parts[1]))
+        }
+        return ThreadKey(host: "local", thread: id)
+    }
+
+    private func savePendingTasks() {
+        let pending = activities.values.filter { $0.status == .completed }
+        if let data = try? JSONEncoder().encode(pending) {
+            UserDefaults.standard.set(data, forKey: Self.pendingDefaultsKey)
+        }
+    }
+
+    func acknowledge(taskID: String, completionID: String) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if let key = self.activities.first(where: {
+                    $0.value.id == taskID && $0.value.completionID == completionID
+                })?.key {
+                    self.activities.removeValue(forKey: key)
+                    self.savePendingTasks()
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    func dismiss(taskID: String) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let key = self.threadKey(from: taskID)
+                self.dismissedTaskIDs.insert(key.id)
+                self.saveDismissedTaskIDs()
+                self.activities.removeValue(forKey: key)
+                self.savePendingTasks()
+                self.streams.removeValue(forKey: key)
+                self.candidates.removeValue(forKey: key)
+                self.unsubscribe(key)
+                continuation.resume()
+            }
+        }
+    }
+
+    func dismissDeadTasks() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let deadKeys = self.activities.compactMap { key, task -> ThreadKey? in
+                    if task.status == .completed || task.status == .unknown {
+                        return key
+                    }
+                    return nil
+                }
+                for key in deadKeys {
+                    self.dismissedTaskIDs.insert(key.id)
+                    self.activities.removeValue(forKey: key)
+                    self.streams.removeValue(forKey: key)
+                    self.candidates.removeValue(forKey: key)
+                    self.unsubscribe(key)
+                }
+                self.saveDismissedTaskIDs()
+                self.savePendingTasks()
+                continuation.resume()
+            }
+        }
+    }
+
+    func dismissAllTasks() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                for (key, _) in self.activities {
+                    self.dismissedTaskIDs.insert(key.id)
+                    self.streams.removeValue(forKey: key)
+                    self.candidates.removeValue(forKey: key)
+                    self.unsubscribe(key)
+                }
+                self.activities.removeAll()
+                self.saveDismissedTaskIDs()
+                self.savePendingTasks()
+                continuation.resume()
+            }
+        }
     }
 
     deinit {
@@ -278,6 +389,7 @@ final class TaskActivityClient: @unchecked Sendable {
                 clientTypes.removeValue(forKey: owner)
                 for key in Array(streams.keys) where streams[key]?.owner == owner {
                     streams.removeValue(forKey: key)
+                    if dismissedTaskIDs.contains(key.id) { continue }
                     markUnknown(key, detail: "任务来源已断开，等待重新同步")
                     if !streams.keys.contains(where: { $0.host == key.host }) { confirmedHosts.remove(key.host) }
                 }
@@ -386,17 +498,34 @@ final class TaskActivityClient: @unchecked Sendable {
         let runtime = state["threadRuntimeStatus"] as? [String: Any]
         if ["needs_resume", "resuming"].contains(state["resumeState"] as? String ?? "")
             || runtime?["type"] as? String == "notLoaded" {
+            if dismissedTaskIDs.contains(key.id) { return }
             markUnknown(key, detail: "任务来源待同步，请检查 Desktop 中的设备连接")
             return
         }
         if var activity = TaskActivityDecoder.task(from: state, id: key.id,
                                                    deviceName: names[key.host] ?? "远端设备",
                                                    fallbackTitle: candidates[key]) {
+            if dismissedTaskIDs.contains(key.id) {
+                dismissedTaskIDs.remove(key.id)
+                saveDismissedTaskIDs()
+            }
             activity.navigation = navigationContext(for: key, state: state)
             activities[key] = activity
+            savePendingTasks()
+        } else if let previous = activities[key],
+                  previous.status == .running || previous.status == .waiting,
+                  var completed = TaskActivityDecoder.completedTask(from: state, id: key.id,
+                                                                     deviceName: names[key.host] ?? "远端设备",
+                                                                     fallbackTitle: candidates[key]) {
+            if dismissedTaskIDs.contains(key.id) { return }
+            completed.navigation = navigationContext(for: key, state: state)
+            activities[key] = completed
+            savePendingTasks()
         } else if TaskActivityDecoder.hasConfirmedEnd(state) {
             activities.removeValue(forKey: key)
+            savePendingTasks()
         } else {
+            if dismissedTaskIDs.contains(key.id) { return }
             markUnknown(key, detail: "正在等待任务来源确认状态")
         }
     }
@@ -448,11 +577,15 @@ final class TaskActivityClient: @unchecked Sendable {
         sourcesSeen = false
         confirmedHosts.removeAll()
         limitedCoverage = false
-        for key in Array(activities.keys) { markUnknown(key, detail: "任务连接已中断，等待重新同步") }
+        for key in Array(activities.keys) where activities[key]?.status != .completed {
+            if dismissedTaskIDs.contains(key.id) { continue }
+            markUnknown(key, detail: "任务连接已中断，等待重新同步")
+        }
     }
 
     private func snapshot() -> TaskActivitySnapshot {
         let connected = clientID != nil && sourcesSeen && !protocolMismatch
+        let visibleActivities = activities.filter { !dismissedTaskIDs.contains($0.key.id) }
         let text: String
         if protocolMismatch {
             text = "Desktop 任务接口暂不兼容，请更新后重试"
@@ -460,16 +593,16 @@ final class TaskActivityClient: @unchecked Sendable {
             text = "请打开 Codex Desktop，任务连接会自动恢复"
         } else if !sourcesSeen {
             text = "已连接任务通道，等待 Desktop 已加载任务同步"
-        } else if limitedCoverage || activities.values.contains(where: { $0.status == .unknown }) {
+        } else if limitedCoverage || visibleActivities.values.contains(where: { $0.status == .unknown }) {
             text = "Desktop 已加载任务 · 部分任务待同步"
         } else if !remoteHosts.subtracting(confirmedHosts).isEmpty {
             text = "Desktop 已加载任务 · 部分远端尚未同步"
         } else {
             text = "Desktop 已加载任务 · 自动同步"
         }
-        let tasks = activities.values.sorted {
+        let tasks = visibleActivities.values.sorted {
             if $0.status != $1.status {
-                let order: [TaskActivityStatus: Int] = [.waiting: 0, .running: 1, .unknown: 2]
+                let order: [TaskActivityStatus: Int] = [.waiting: 0, .running: 1, .completed: 2, .unknown: 3]
                 return order[$0.status, default: 2] < order[$1.status, default: 2]
             }
             return $0.id < $1.id
@@ -491,7 +624,9 @@ final class TaskActivityClient: @unchecked Sendable {
                    let text = String(data: data, encoding: .utf8) {
                     for line in text.split(separator: "\n").suffix(160) {
                         guard let value = Self.jsonObject(Data(line.utf8)), let id = value["id"] as? String else { continue }
-                        found[ThreadKey(host: "local", thread: id)] = value["thread_name"] as? String ?? ""
+                        let key = ThreadKey(host: "local", thread: id)
+                        if self.dismissedTaskIDs.contains(key.id) { continue }
+                        found[key] = value["thread_name"] as? String ?? ""
                     }
                 }
             }
@@ -501,6 +636,7 @@ final class TaskActivityClient: @unchecked Sendable {
             let id = url.deletingPathExtension().lastPathComponent
             if url.pathExtension == "lock", UUID(uuidString: id) != nil {
                 let key = ThreadKey(host: "local", thread: id)
+                if self.dismissedTaskIDs.contains(key.id) { continue }
                 found[key] = found[key] ?? ""
             }
         }
@@ -526,7 +662,9 @@ final class TaskActivityClient: @unchecked Sendable {
                 let host = String(key.dropFirst(prefix.count))
                 for summary in summaries.suffix(64) {
                     guard let id = (summary["id"] ?? summary["conversationId"] ?? summary["threadId"]) as? String else { continue }
-                    found[ThreadKey(host: host, thread: id)] = (summary["title"] ?? summary["name"]) as? String ?? ""
+                    let key = ThreadKey(host: host, thread: id)
+                    if self.dismissedTaskIDs.contains(key.id) { continue }
+                    found[key] = (summary["title"] ?? summary["name"]) as? String ?? ""
                 }
             }
         }
