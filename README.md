@@ -27,4 +27,4 @@ When running long autonomous coding sessions with AI agents, hitting rate limits
 - [ ] Homebrew Cask distribution
 
 ## License
-MIT © [你的名字或 GitHub ID]
+MIT © Er-Ding
